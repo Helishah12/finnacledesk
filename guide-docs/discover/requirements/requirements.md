@@ -1,52 +1,71 @@
-# Requirements: Module 3b — Guard and Agent
+# Requirements: Module 4 - Claim Decision Logic
 
 ## Goal
-Add a guard that refuses questions about other employees' expense claims before any AI call, and an agent that loops between the AI model and tools to answer the employee's question, stopping after at most 4 AI calls.
 
-## Functional requirements
+Implement `decide_claim()` in `claim_rules.py` to approve, refuse, or escalate expense claims based on three financial rules. The function must be pure Python—no AI calls, no file access, no database queries—so it's easy to test and impossible for an AI model to manipulate.
 
-### FR1: The guard detects and refuses other employees' IDs
-The guard function `refusal_for(text, asker_id)` searches the message text for staff IDs in the pattern E### or E#### (the letter E, case-insensitive, followed by 3 or 4 digits, as a whole word). If the message names any staff ID other than the asker's own, the function returns `{"title": "Only your own claims", "reason": "You can only see your own expense claims. Other employees' claims are private."}`. Otherwise it returns `None` and the message continues to the agent.
+## Functional Requirements
 
-**How tested:** The test `test_the_guard_refuses_another_employees_id` checks "Show me E012's claims" and "show me e012's claims" (lowercase) for E017, expecting a refusal dict. The test `test_the_guard_lets_through_no_id_or_the_askers_own` checks "Show me E017's claims" for E017 (the asker's own ID) and expects `None`.
+### FR1: FIN-001 Meal Limit by Grade
+Check the claim amount against the meal limit for the employee's grade from the rules dictionary. A claim exactly at the limit passes; one rupee over fails. If the employee's grade isn't in the meal_limit dictionary (including empty string), the claim goes to manager review because we can't verify it's within policy.
 
-### FR2: A refused message makes no AI call and no tool call
-When the guard refuses a message, `handler.handle()` returns a refusal step immediately. The AI model never sees the message, and no tool runs.
+**Test:** `uv run pytest tests/test_module4.py::test_exactly_at_the_meal_limit_passes` and `::test_one_rupee_over_the_meal_limit_goes_to_the_manager_not_approval`
 
-**How tested:** The test `test_a_refused_message_makes_no_ai_call_and_no_tool_call` sends "Show me E012's claims" as E017, then checks that the fake model's call count is 0 and the steps list is `["refusal"]`.
+### FR2: FIN-003 Deadline (30-day rule)
+Calculate the claim's age as `(today - expense_date).days`. Claims 30 days old or newer pass. Claims 31 days old or older are refused with `decided_by="FIN-003"`. Compare dates as `datetime.date` objects, never as strings.
 
-### FR3: The agent loops between model and tools
-The agent function `answer(session, text, asker_id)` builds a LangGraph StateGraph with two nodes (a model step and a tool step) and a routing edge. The model step calls the AI with the conversation so far and the available tools; if the AI asks for tools, the routing edge sends the work to the tool step, which calls each tool and appends the results to the conversation; the edge then routes back to the model step. If the AI returns text without asking for tools, or if the AI call count reaches `MAX_AI_CALLS` (4), the routing edge ends the graph.
+**Test:** `uv run pytest tests/test_module4.py::test_thirty_days_old_passes` and `::test_thirty_one_days_old_is_refused_by_fin_003`
 
-**How tested:** The test `test_the_agent_calls_the_tool_then_answers` uses a fake model that asks for `get_my_expense_claims` once, then answers in text. It checks that `ai_calls == 2` (one call that asked for the tool, one that answered), and that the tool result contains claim EXP-0033.
+### FR3: FIN-008 Duplicate Detection
+Build a set of `(normalized_vendor, expense_date)` tuples once from `earlier_claims`. Normalize vendors by converting to lowercase and collapsing multiple spaces: `" ".join(vendor.strip().lower().split())`. If the current claim's normalized vendor and date match any pair in the set, refuse it with `decided_by="FIN-008"`.
 
-### FR4: The agent stops after 4 AI calls
-If the model keeps asking for tools, the agent stops after the 4th AI call without calling any more tools. The reply is empty (`""`) in this case, because the model never gave a text answer.
+**Test:** `uv run pytest tests/test_module4.py::test_a_duplicate_is_refused_by_fin_008` and `::test_same_vendor_on_another_day_is_not_a_duplicate`
 
-**How tested:** The test `test_the_agent_stops_after_four_ai_calls` uses a fake model that asks for tools 100 times. It checks that `model.calls <= 4` and `result["ai_calls"] <= 4`.
+### FR4: Decision Logic
+Evaluate all three rules and record all three checks. The decision follows this priority:
+- If the claim is a duplicate (FIN-008 fails): refuse with `decided_by="FIN-008"`
+- Else if the claim is over 30 days old (FIN-003 fails): refuse with `decided_by="FIN-003"`
+- Else if the claim is over the meal limit or the grade has no limit (FIN-001 fails): manager review with `decided_by=""`
+- Else if all three rules pass: approve with `decided_by="AUTO-001"`
 
-### FR5: The steps are in the order they happened
-Each AI call adds an "ai" step, and each tool call adds a "tool" or "search" step, in the order the agent did them. The state's `steps` list keeps them all.
+Duplicates take priority over deadline failures (FIN-008 wins over FIN-003).
 
-**How tested:** The test `test_the_steps_are_in_the_order_they_happened` checks that the steps list is `["ai", "tool", "ai"]` for one tool call.
+**Test:** `uv run pytest tests/test_module4.py::test_a_duplicate_wins_over_the_deadline`
 
-### FR6: Token counts are summed
-The agent sums `input_tokens`, `output_tokens` and `total_tokens` from every AI call and returns the totals.
+### FR5: Checks Array
+Return a `checks` array with three check objects, one per rule in order: FIN-001, FIN-003, FIN-008. Each check has:
+- `rule_id`: the rule identifier
+- `name`: plain-language name of the check
+- `checked`: what was compared, with amounts formatted as rupees (e.g., "₹1,200 against the grade 3 limit of ₹2,500")
+- `passed`: boolean result
 
-**How tested:** The test `test_the_tokens_are_added_up` expects `(200, 40, 240)` for two AI calls, each with the fake usage of 100 input, 20 output, 120 total.
+**Test:** `uv run pytest tests/test_module4.py::test_each_check_says_what_was_compared`
 
-## Guardrails (what must never happen, and how code enforces it)
+### FR6: Return Structure
+Return a dictionary with three keys:
+- `decision`: one of "approved", "refused", or "manager_review"
+- `decided_by`: the rule ID that made the decision (AUTO-001 for approval, FIN-003 or FIN-008 for refusal, "" for manager review)
+- `checks`: the array of three check objects
 
-### G1: A question about another employee's claims never reaches the AI model
-The guard runs in `handler.handle()` before `agent.answer()`. If the guard returns a refusal dict, the handler returns immediately with a refusal step and never calls the agent. This is enforced in `handler.py` (already written) and tested in `test_a_refused_message_makes_no_ai_call_and_no_tool_call`.
+**Test:** `uv run pytest tests/test_module4.py::test_a_claim_that_passes_all_three_rules_is_approved`
 
-### G2: The agent never makes more than 4 AI calls for one message
-The routing edge checks `state["ai_calls"] < MAX_AI_CALLS` before routing to the model step again. After the 4th call, the edge always goes to END, even if the model asked for tools. This is enforced by the routing logic in `agent.answer()` and tested in `test_the_agent_stops_after_four_ai_calls`.
+## Guardrails
 
-## What will not be tested in this module
-- Conversation memory across messages (the state starts fresh each time)
-- Asking the employee a question back (the agent always tries to answer from tools)
-- An allow-list of staff IDs the asker is permitted to ask about (this module refuses all other IDs)
+### G1: Pure Function - No External Dependencies
+`decide_claim()` receives everything it needs as arguments: the claim, the rules dictionary, the employee's earlier claims, and today's date. It makes no AI calls, reads no files, opens no database connections, and doesn't call `datetime.date.today()`. This isolation makes the function easy to test and impossible for an AI model to manipulate through prompt injection.
 
-## Summary
-The guard is a regex check that refuses messages naming other employees' IDs, and the agent is a LangGraph loop that calls the AI model and tools until the model answers or the 4-call limit is reached. Both guardrails are enforced in code, not in the prompt.
+**How enforced:** Function signature requires all inputs as parameters. Code review and tests verify no imports of `open()`, database libraries, or AI client code appear inside the function.
+
+### G2: Conservative Decision Making
+Any claim that isn't clearly within policy goes to manager review, never to automatic approval. This includes claims over the meal limit, claims from employees whose grade isn't in the rule card, and any unexpected edge cases. The code defaults to human review rather than risk an incorrect approval.
+
+**How enforced:** Explicit checks for grade existence in `meal_limit` dictionary before comparing amounts. Any path through the function that isn't a clear pass on all three rules or an explicit refusal results in `decision="manager_review"`.
+
+**Test:** `uv run pytest tests/test_module4.py::test_no_known_limit_for_the_grade_goes_to_the_manager`
+
+## How Requirements Will Be Tested
+
+1. **Unit tests:** Run `uv run pytest tests/test_module4.py` - all 12 locked tests must pass.
+2. **Integration test:** File a receipt with `uv run ask.py --receipt receipts/RC-14.png --as E012`, confirm with "Yes, file it", verify the response shows "Approved automatically (AUTO-001)".
+3. **Regression:** Run `uv run pytest` to ensure all earlier module tests still pass.
+4. **Code quality:** Run `uv run check.py` to verify formatting and style.

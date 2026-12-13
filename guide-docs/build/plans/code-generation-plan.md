@@ -1,71 +1,25 @@
-# Code generation plan: Module 3b — Guard and Agent
+# Code generation plan: Module 4 - Claim Decision Logic
 
-## Step 1: Implement the guard in `guard.py`
-- [x] Import `re` for regex matching
-- [x] Define a regex pattern `\b[eE]\d{3,4}\b` to match staff IDs (E or e, followed by 3 or 4 digits, whole word boundaries)
-- [x] In `refusal_for()`, use `re.findall()` to extract all staff IDs from the text
-- [x] Normalize all found IDs to uppercase for comparison
-- [x] Normalize the asker's ID to uppercase
-- [x] Check if any found ID is different from the asker's ID
-- [x] If yes, return `{"title": "Only your own claims", "reason": "You can only see your own expense claims. Other employees' claims are private."}`
-- [x] Otherwise, return `None`
+## Implementation Steps
 
-## Step 2: Set up the agent structure in `agent.py`
-- [x] Import `TypedDict` from `typing` for the state type
-- [x] Import `StateGraph, END` from `langgraph.graph`
-- [x] Import `types` from `google.genai` for Content and Part
-- [x] Import `ClientSession` from `mcp` (already there)
-- [x] Import the helpers from `model_tools`: `list_tools, call_model, call_tool, tool_reply, ai_step, tool_step`
-- [x] Define `MAX_AI_CALLS = 4` (already there)
-- [x] Define a `State` TypedDict with fields: `conversation` (list), `ai_calls` (int), `steps` (list), `tool_results` (list), `reply` (str), `input_tokens` (int), `output_tokens` (int), `total_tokens` (int), `session` (ClientSession), `asker_id` (str), `tools` (list)
+- [x] **Step 1:** Add helper function `_normalize_vendor(vendor: str) -> str` that converts vendor to lowercase and collapses multiple spaces using `" ".join(vendor.strip().lower().split())`.
 
-## Step 3: Implement the model step
-- [x] Define an async function `model_step(state: State) -> State`
-- [x] Call `await call_model(state["conversation"], state["tools"])`
-- [x] Increment `state["ai_calls"]` by 1
-- [x] Create an AI step dict with `ai_step(state["ai_calls"], result)` and append it to `state["steps"]`
-- [x] Add the token counts from the result to `state["input_tokens"]`, `state["output_tokens"]`, and `state["total_tokens"]`
-- [x] Append the model's Content object (`result["content"]`) to `state["conversation"]`
-- [x] If `result["text"]` is not empty, store it in `state["reply"]`
-- [x] Store `result["tool_calls"]` in a new state field `last_tool_calls` (we need this in the routing edge)
-- [x] Return the updated state
+- [x] **Step 2:** Add helper function `_format_rupees(amount: float) -> str` that formats amounts as "₹1,200" for whole numbers or "₹1,234.56" for decimals, using Python's f-string formatting with comma separators.
 
-## Step 4: Implement the tool step
-- [x] Define an async function `tool_step(state: State) -> State`
-- [x] Get `last_tool_calls` from the state (the tools the model asked for)
-- [x] For each tool call in `last_tool_calls`:
-  - [x] Call `await call_tool(state["session"], call.name, call.args, state["asker_id"])` and time it
-  - [x] If the call succeeds, store `{"name": call.name, "data": result}` in `state["tool_results"]`
-  - [x] If the call fails (exception), catch it and store the exception
-  - [x] Create a tool step dict with `tool_step(call.name, result_or_exception, seconds)` and append to `state["steps"]`
-  - [x] Collect `(call, result_or_exception)` tuples for `tool_reply()`
-- [x] After all tools, call `tool_reply(calls_and_results)` to create the tool response Content
-- [x] Append this Content to `state["conversation"]`
-- [x] Return the updated state
+- [x] **Step 3:** In `decide_claim()`, build the duplicate detection set at the start: `earlier_set = {(_normalize_vendor(c["vendor"]), c["expense_date"]) for c in earlier_claims}`.
 
-## Step 5: Implement the routing edges
-- [x] Define a function `route_after_model(state: State) -> str`
-- [x] Check if `state.get("last_tool_calls")` exists and is not empty
-- [x] Check if `state["ai_calls"] < MAX_AI_CALLS`
-- [x] If both are true, return `"tool_step"` to continue the loop
-- [x] Otherwise, return `END` to stop
-- [x] Define a function `route_after_tool(state: State) -> str` that always returns `"model_step"`
+- [x] **Step 4:** Implement FIN-001 meal limit check. Look up the grade in `rules["meal_limit"]`. If grade not found or empty, mark as failed. If found, compare `claim["amount"] <= limit`. Create the check object with `rule_id="FIN-001"`, `name="Meal expense within grade limit"`, `checked` showing amount vs limit with grade (e.g., "₹1,200 against the grade 3 limit of ₹2,500"), and `passed` boolean.
 
-## Step 6: Build and run the graph
-- [x] In `answer()`, get the tool schemas: `tools = await list_tools(session)`
-- [x] Create the initial state with the user's message: `conversation = [types.Content(role="user", parts=[types.Part(text=text)])]`
-- [x] Initialize the state dict with all fields: `conversation`, `ai_calls=0`, `steps=[]`, `tool_results=[]`, `reply=""`, token counts all 0, `session`, `asker_id`, `tools`, `last_tool_calls=[]`
-- [x] Create a `StateGraph(State)` and add the two nodes: `graph.add_node("model_step", model_step)` and `graph.add_node("tool_step", tool_step)`
-- [x] Set the entry point: `graph.set_entry_point("model_step")`
-- [x] Add the conditional edge after model: `graph.add_conditional_edges("model_step", route_after_model)`
-- [x] Add the edge after tool: `graph.add_edge("tool_step", "model_step")`
-- [x] Compile the graph: `app = graph.compile()`
-- [x] Invoke the graph: `final_state = await app.ainvoke(initial_state)`
-- [x] Return a dict with `reply`, `steps`, `ai_calls`, token counts, and `tool_results` from the final state
+- [x] **Step 5:** Implement FIN-003 deadline check. Parse the expense date with `date.fromisoformat(claim["expense_date"])`, calculate age as `(today - expense_date).days`, and check if `age <= rules["max_age_days"]` (30). Create the check object with `rule_id="FIN-003"`, `name="Submitted within deadline"`, `checked` showing the age in days (e.g., "25 days old, deadline is 30 days"), and `passed` boolean.
 
-## Step 7: Run the tests
-- [x] Run `uv run pytest tests/test_module3b.py` and check all 7 tests pass
-- [x] Run `uv run ask.py "What is my meal limit?" --as E012` and verify FIN-001 is cited
-- [x] Run `uv run ask.py "What is the status of my last claim?" --as E017` and verify EXP-0033 is mentioned
-- [x] Run `uv run ask.py "Show me E012's claims" --as E017` and verify it's refused with no AI or tool call
-- [x] Run `uv run check.py` and check all lines pass
+- [x] **Step 6:** Implement FIN-008 duplicate check. Normalize the claim's vendor and check if `(_normalize_vendor(claim["vendor"]), claim["expense_date"])` exists in `earlier_set`. Create the check object with `rule_id="FIN-008"`, `name="Not a duplicate claim"`, `checked` showing vendor and date checked (e.g., "cafe aroma on 2026-12-07 against 15 earlier claims"), and `passed` boolean.
+
+- [x] **Step 7:** Implement decision logic. Check if FIN-008 failed (is duplicate): return `{"decision": "refused", "decided_by": "FIN-008", "checks": [check1, check2, check3]}`. Else if FIN-003 failed (past deadline): return `{"decision": "refused", "decided_by": "FIN-003", "checks": [check1, check2, check3]}`. Else if FIN-001 failed (over limit or no grade): return `{"decision": "manager_review", "decided_by": "", "checks": [check1, check2, check3]}`. Else all passed: return `{"decision": "approved", "decided_by": "AUTO-001", "checks": [check1, check2, check3]}`.
+
+- [x] **Step 8:** Remove the `NotImplementedError` line and verify the function signature remains unchanged: `def decide_claim(claim: dict, rules: dict, earlier_claims: list[dict], today: date) -> dict:`.
+
+- [x] **Step 12:** Run `uv run check.py` and verify all style checks pass. Fix any formatting issues.
+
+- [ ] **Step 11:** Run the integration test: `uv run ask.py --receipt receipts/RC-14.png --as E012` followed by `uv run ask.py "Yes, file it" --as E012`. Verify the response shows "Approved automatically (AUTO-001)".
+
+- [ ] **Step 12:** Run `uv run check.py` and verify all style checks pass. Fix any formatting issues.
