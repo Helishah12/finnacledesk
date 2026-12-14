@@ -100,6 +100,12 @@ In Module 4, the AI model was restricted from taking any financial approval or d
 - All the duplicate claims (`FIN-008`) and expired claims (`FIN-003`) are denied automatically in code (taking precedence in case of conflict between these two), while the other claims are automatically approved (`decided_by="AUTO-001"`).
 
 
+Module 5:
+- Claims which are not eligible for auto-approval (such as Ishaan’s claim of ₹1,800 at Udupi Corner) are sent to `manager_review` under `/manager`, maintaining human-in-the-loop decision such that the AI can never auto-approve exceptions[cite: 1].
+- Approval/rejection links (`claim_id.decision.expiry.signature`) are HMAC-SHA256 signed by a secret key that is stored only in `data/approval.key` (untracked in `.gitignore`, never printed/ logged), preventing links from being forged and altered[cite: 1].
+- `check_token()` validates form first, then verifies the signature by `hmac.compare_digest` (prevents timing attacks) and checks expiry (`now >= expiry`) after verifying signature, which ensures any modified character gives `"invalid"` instead of `"expired"`[cite: 1].
+
+
 4. 
 
 Module 1: 
@@ -153,6 +159,13 @@ The decision engine in module 4 is based on two main data structures:
 - **Rule card:** Instead of coding meal limits and submission deadlines into `if/else`, we take the grade limits (for example Grade 3 limit of ₹2,500) and `max_age_days` (of 30 days) from the rule card file, making it easier to update policies without touching any Python code.
 - **Hash Set of `(normalized_vendor, expense_date)` Pairs (`FIN-008`):** In the pre-processing phase of evaluating the claim, we use `" ".join(vendor.strip().lower().split())` to normalize vendor names and build a hash set of `(vendor, expense_date)` tuples of all previously submitted claims.
 - The use of `set` structure allows checking the duplicate in $O(1)$ constant time, whereas `(today - date.fromisoformat(expense_date)).days` provides a correct way to enforce 30-day deadline constraint (`FIN-003`).
+
+
+Module 5:
+- **HMAC-SHA256 and Constant-time String Compare (`hmac.compare_digest`):** The `sign()` and `make_token()` use HMAC-SHA256 to sign the `claim_id.decision.expiry`. Then, `check_token()` uses `hmac.compare_digest()` to compare the signatures, as compared to using `==`, which means that the comparison time will not leak how many characters match in a forged signature[cite: 1].
+- **One Protected `UPDATE` SQLite SQL Statement ("First Click Wins"):** The function `record_decision()` runs one `UPDATE claims SET status = ?, decided_by = 'manager' WHERE claim_id = ? AND status = 'manager_review'` statement without any prior `SELECT` and without any commit within the helper (the commit operation is left to `approvals.py`)[cite: 1].
+- By checking `cursor.rowcount` (`1` or `0`) we prevent race conditions in case Approve and Reject are clicked simultaneously[cite: 1].
+
 
 7. 
 
@@ -217,3 +230,9 @@ In Module 4 (labeled `module-4`), we programmed deterministic claim evaluation i
 - All three checks (the `FIN-001` grade-based limitation of meals and comma-separated rupee amounts, `FIN-003` 30-day deadline check, and `FIN-008` vendor-name + date normalization check for duplicates) were performed and each check was logged in the `checks` list.
 - In the requirements phase conducted by Kiro, we disagreed with two of Kiro's suggestions by requiring whitespace-only and case-only vendor normalization (rejecting punctuation and accent removal) and requiring that duplicate violations (`FIN-008`) be given priority over deadline violations (`FIN-003`) to meet `test_a_duplicate_wins_over_the_deadline`.
 - The module was checked using automated `pytest` tests and manual checks, and the notes by Kiro were saved in `guide-history/module-4`, while `data/claims.db` remained ignored in `.gitignore`.
+
+
+Module 5:
+- Implemented the four main functions (`sign()`, `make_token()`, `check_token()`, and `record_decision()`) in `links.py` labeled as `module-5`, based on the provided `approvals.py`, `approval_pages.py`, and locked `tests/test_module5.py`.[cite: 1]
+- Archiving of Kiro's Module 4 notes was done in `guide-history/module-4` prior to proceeding; all 9 unit tests and browser flow of `/manager` were validated, as well as confirmed Ishaan's status changing from `"waiting for your manager's review"` to `"approved by your manager"`, and repeat/tampered links were not accepted; `data/claims.db` and `data/approval.key` was not committed to Git.[cite: 1]
+- In the process of fulfilling Kiro's requirements, the validation check was done before the expiry date, used "invalid" rather than "expired"; empty/whitespace tokens were rejected as ("invalid", "", "") and additional test files were not added besides the provided locked suite.[cite: 1]
