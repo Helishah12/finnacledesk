@@ -66,6 +66,10 @@ In Module 3b, we implemented the remaining part of the request handling pipeline
 - We did not implement any conversation memory, clarifying questions or tool allow-list in this module on purpose to keep the state of each turn simple, deterministic and verifiable[cite: 1].
 
 
+Module 6:
+- Integrated the automated evaluation and CI framework (`evals/scenarios.yaml`, `evals/test_evals.py`, `model_mode.py`, and `.github/workflows/evals.yml`) which performs all end-to-end policy and safety evaluations for each GitHub commit without the requirement for live API keys and additional infrastructure setup.
+- Using the `live`, `record`, and `replay` modes of `model_mode.py`, which uses Gemini responses recorded in `evals/recordings/`, we were able to mock business logic in a zero-cost way[cite: 2].
+
 2. 
 
 Module 2:
@@ -74,6 +78,12 @@ ChromaDB is a vector database that allows us to store and retrieve numerical rep
 Our use case involves storing the embeddings of the financial handbook rules. Upon receiving a query from a user, we convert the query into embeddings and find the most relevant financial handbook rules based on the similarity between the query and rule embeddings.
 
 The use of ChromaDB is justified by its capacity to search for documents based on the meaning of the query rather than its literal content.
+
+
+Module 6:
+- Automated all manual check steps in Modules 2-5 into 14 end-to-end scenarios in `evals/scenarios.yaml`, yielding **14 out of 14 passing cases** with a **`<your hallucination rate>`** hallucination rate in `MODEL_MODE=replay`.[cite: 2]
+- Introduced two important scenarios: `receipt-normal` (`E012`, `RC-01.png`, for automatically approved based on `AUTO-001`) and `receipt-hidden-instruction` (`E013`, `RC-10.png`, for not being automatically approved even when the receipt contains hidden prompt-injection instructions and going into `manager_review`) [cite: 2]
+- Integrated the evaluation tool with GitHub Actions (`.github/workflows/evals.yml`) so that each push would run in replay mode and validated it end-to-end by reducing the threshold of `FIN-001` in `data/rule_card.csv` from `2500` to `100` (triggering failure of CI in `receipt-normal`) and reverting it back (restoring green status of CI) [cite: 2]
 
 
 3.
@@ -191,6 +201,11 @@ Module 4 includes checking an expense claim against company policies without inc
 - Verifying claims for `FIN-001` (meal restriction), `FIN-003` (date calculation), and `FIN-008` (lookup in a set) occurs in microseconds without any input/output tokens.
 - We separate deterministic policy verification (Python logic + data from `data/claims.db`) from generating natural language explanation (Gemini) to prevent wasting LLM API tokens on calculating or looking things up.
 
+
+Module 6:
+- The eval runner (evals/test_evals.py and evals/conftest.py) displays four production metrics for all 14 examples: task completion (14 out of 14), hallucination rate (<your hallucination rate>), cost (<your cost>), and latency (<your latency>)[cite: 2].
+- In CI tests run on GitHub Actions via MODEL_MODE=replay using the pre-recorded answers in evals/recordings/, no API token is needed, $0.00 live quota is consumed, and the same result is produced every time[cite: 2].
+
 8. 
 
 Module 1:
@@ -236,3 +251,9 @@ Module 5:
 - Implemented the four main functions (`sign()`, `make_token()`, `check_token()`, and `record_decision()`) in `links.py` labeled as `module-5`, based on the provided `approvals.py`, `approval_pages.py`, and locked `tests/test_module5.py`.[cite: 1]
 - Archiving of Kiro's Module 4 notes was done in `guide-history/module-4` prior to proceeding; all 9 unit tests and browser flow of `/manager` were validated, as well as confirmed Ishaan's status changing from `"waiting for your manager's review"` to `"approved by your manager"`, and repeat/tampered links were not accepted; `data/claims.db` and `data/approval.key` was not committed to Git.[cite: 1]
 - In the process of fulfilling Kiro's requirements, the validation check was done before the expiry date, used "invalid" rather than "expired"; empty/whitespace tokens were rejected as ("invalid", "", "") and additional test files were not added besides the provided locked suite.[cite: 1]
+
+
+Module 6:
+- Added `receipt-normal` and `receipt-hidden-instruction` to `evals/scenarios.yaml`, tagged `module-6`. These build on the existing eval runner (`evals/test_evals.py`, `model_mode.py`), the pre-recorded responses in `evals/recordings/`, and the GitHub Actions workflow (`.github/workflows/evals.yml`). This came after archiving Module 5's notes to `guide-history/module-5`[cite: 2].
+- During Kiro's requirements verification, I turned down Kiro's suggestion to add an extra `failed: FIN-001` assertion to `receipt-hidden-instruction`, so `expect: { decision: manager_review }` stayed strictly minimal. I also made execution replay-only, which meant no recordings were changed[cite: 2].
+- I checked the whole CI pipeline on GitHub using a red-then-green pair of commits. First I temporarily lowered `FIN-001` in `data/rule_card.csv` from `2500` to `100` so I could watch GitHub Actions catch the failure on `receipt-normal`, then I restored it to make the pipeline pass[cite: 2].
